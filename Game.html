@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Enterprise Match-3 Architecture Environment</title>
+    <style>
+        :root {
+            --bg-dark: #05060a;
+            --panel-bg: #0b0d16;
+            --border-glow: #131629;
+            --text-cyan: #00f0ff;
+        }
+
+        body {
+            background-color: var(--bg-dark);
+            color: #ffffff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            overflow: hidden;
+        }
+
+        .engine-layout {
+            display: flex;
+            gap: 30px;
+            background: var(--panel-bg);
+            padding: 24px;
+            border-radius: 20px;
+            border: 1px solid var(--border-glow);
+            box-shadow: 0 25px 60px rgba(0,0,0,0.8);
+            transition: transform 0.1s ease;
+        }
+
+        .shake { animation: screenShake 0.2s linear 2; }
+        @keyframes screenShake {
+            0% { transform: translate(0, 0); }
+            25% { transform: translate(-6px, 4px); }
+            50% { transform: translate(6px, -4px); }
+            100% { transform: translate(0, 0); }
+        }
+
+        canvas {
+            background: radial-gradient(circle, #121424 0%, #08090f 100%);
+            border-radius: 12px;
+            cursor: pointer;
+            box-shadow: inset 0 0 30px rgba(0,0,0,0.9);
+        }
+
+        .dashboard {
+            width: 280px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        .stat-box {
+            background: rgba(0,0,0,0.5);
+            padding: 18px;
+            border-radius: 10px;
+            border: 1px solid var(--border-glow);
+            margin-bottom: 12px;
+        }
+
+        .stat-label {
+            font-size: 0.8rem;
+            color: #4a4e66;
+            text-transform: uppercase;
+            letter-spacing: 1.5px;
+            font-weight: 600;
+        }
+
+        .stat-value {
+            font-size: 2rem;
+            font-weight: bold;
+            color: var(--text-cyan);
+            font-family: monospace;
+            text-shadow: 0 0 15px rgba(0, 240, 255, 0.4);
+        }
+
+        .btn {
+            background: transparent;
+            color: var(--text-cyan);
+            border: 2px solid var(--text-cyan);
+            padding: 14px;
+            border-radius: 8px;
+            font-weight: bold;
+            font-size: 1rem;
+            cursor: pointer;
+            text-transform: uppercase;
+            transition: all 0.2s;
+        }
+
+        .btn:hover { 
+            background: var(--text-cyan);
+            color: var(--bg-dark);
+            box-shadow: 0 0 25px rgba(0, 240, 255, 0.5);
+        }
+    </style>
+</head>
+<body>
+
+    <div class="engine-layout" id="viewport">
+        <div class="canvas-container">
+            <canvas id="board" width="520" height="520"></canvas>
+        </div>
+
+        <div class="dashboard">
+            <div>
+                <h2 style="margin-top:0; font-size:1.4rem; letter-spacing:-0.5px; font-weight:700;">Engine Viewport</h2>
+                <p style="font-size:0.85rem; color:#4a4e66; margin-bottom:25px; line-height:1.4;">Modular core running decoupled architecture logic layers.</p>
+                
+                <div class="stat-box">
+                    <div class="stat-label">Total Score</div>
+                    <div class="stat-value" id="score-val">00000</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">Multiplier Chain</div>
+                    <div class="stat-value" id="combo-val" style="color:#ff2a6d;">x1</div>
+                </div>
+            </div>
+
+            <button class="btn" onclick="triggerShuffle()">Reshuffle Board</button>
+        </div>
+    </div>
+
+    <script src="match3-config.js"></script>
+
+    <script>
+        // Check if configuration loaded properly
+        if (typeof Match3Config === 'undefined') {
+            alert("Error: match3-config.js not found on your desktop! Please create it beside this file.");
+        }
+
+        const canvas = document.getElementById('board');
+        const ctx = canvas.getContext('2d');
+        const viewport = document.getElementById('viewport');
+
+        const rows = Match3Config.gridRows;
+        const cols = Match3Config.gridCols;
+        const tileSize = canvas.width / cols;
+
+        let board = [];
+        let selectedTile = null;
+        let isLock = false;
+        let score = 0;
+        let currentCombo = 1;
+        let particles = [];
+        let globalPulse = 0;
+
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+        function playTone(freq, duration, type = 'sine') {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+            gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+            osc.connect(gain); gain.connect(audioCtx.destination);
+            osc.start(); osc.stop(audioCtx.currentTime + duration);
+        }
+
+        function initBoard() {
+            board = [];
+            for (let r = 0; r < rows; r++) {
+                board[r] = [];
+                for (let c = 0; c < cols; c++) {
+                    let validGems = [];
+                    for(let i=1; i<=Match3Config.totalGemTypes; i++) validGems.push(i);
+
+                    if (c >= 2 && board[r][c-1].id === board[r][c-2].id) validGems = validGems.filter(g => g !== board[r][c-1].id);
+                    if (r >= 2 && board[r-1][c].id === board[r-2][c].id) validGems = validGems.filter(g => g !== board[r-1][c].id);
+                    
+                    board[r][c] = {
+                        id: validGems[Math.floor(Math.random() * validGems.length)],
+                        type: 'normal',
+                        visualX: c * tileSize,
+                        visualY: r * tileSize
+                    };
+                }
+            }
+        }
+
+        canvas.addEventListener('mousedown', function(e) {
+            if (isLock) return;
+            const rect = canvas.getBoundingClientRect();
+            const clickC = Math.floor((e.clientX - rect.left) / tileSize);
+            const clickR = Math.floor((e.clientY - rect.top) / tileSize);
+
+            if (!selectedTile) {
+                selectedTile = { r: clickR, c: clickC };
+            } else {
+                const rDiff = Math.abs(clickR - selectedTile.r);
+                const cDiff = Math.abs(clickC - selectedTile.c);
+                if ((rDiff === 1 && cDiff === 0) || (rDiff === 0 && cDiff === 1)) {
+                    processSwap(selectedTile.r, selectedTile.c, clickR, clickC);
+                }
+                selectedTile = null;
+            }
+        });
+
+        function processSwap(r1, c1, r2, c2) {
+            isLock = true;
+            currentCombo = 1;
+
+            if (board[r1][c1].type === 'hypercube' || board[r2][c2].type === 'hypercube') {
+                executeHypercubeBlast(r1, c1, r2, c2);
+                return;
+            }
+
+            let tempId = board[r1][c1].id;
+            let tempType = board[r1][c1].type;
+            
+            board[r1][c1].id = board[r2][c2].id;
+            board[r1][c1].type = board[r2][c2].type;
+            board[r2][c2].id = tempId;
+            board[r2][c2].type = tempType;
+
+            if (findMatches().length > 0) {
+                handleCascadePipeline({ r: r2, c: c2 });
+            } else {
+                setTimeout(() => {
+                    let backId = board[r1][c1].id;
+                    let backType = board[r1][c1].type;
+                    board[r1][c1].id = board[r2][c2].id;
+                    board[r1][c1].type = board[r2][c2].type;
+                    board[r2][c2].id = backId;
+                    board[r2][c2].type = backType;
+                    isLock = false;
+                }, 150);
+            }
+        }
+
+        function findMatches() {
+            let matchStructures = [];
+            for (let r = 0; r < rows; r++) {
+                let matchLen = 1; let startC = 0;
+                for (let c = 1; c <= cols; c++) {
+                    if (c < cols && board[r][c].id !== 0 && board[r][c].id === board[r][c-1].id) { matchLen++; } else {
+                        if (matchLen >= 3) {
+                            let nodes = []; for (let i = startC; i < startC + matchLen; i++) nodes.push({r: r, c: i});
+                            matchStructures.push({ size: matchLen, nodes: nodes });
+                        }
+                        matchLen = 1; startC = c;
+                    }
+                }
+            }
+            for (let c = 0; c < cols; c++) {
+                let matchLen = 1; let startR = 0;
+                for (let r = 1; r <= rows; r++) {
+                    if (r < rows && board[r][c].id !== 0 && board[r][c].id === board[r-1][c].id) { matchLen++; } else {
+                        if (matchLen >= 3) {
+                            let nodes = []; for (let i = startR; i < startR + matchLen; i++) nodes.push({r: i, c: c});
+                            matchStructures.push({ size: matchLen, nodes: nodes });
+                        }
+                        matchLen = 1; startR = r;
+                    }
+                }
+            }
+            return matchStructures;
+        }
+
+        function executeHypercubeBlast(r1, c1, r2, c2) {
+            playTone(120, 0.4, 'sawtooth');
+            if (Match3Config.enableScreenShake) {
+                viewport.classList.add('shake'); setTimeout(() => viewport.classList.remove('shake'), 250);
+            }
+            let targetColorId = board[r1][c1].type === 'hypercube' ? board[r2][c2].id : board[r1][c1].id;
+            board[r1][c1].id = 0; board[r1][c1].type = 'normal';
+            board[r2][c2].id = 0; board[r2][c2].type = 'normal';
+
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    if (board[r][c].id === targetColorId) {
+                        spawnExplosion(c * tileSize + tileSize/2, r * tileSize + tileSize/2, Match3Config.themes[targetColorId].base);
+                        board[r][c].id = 0; score += Match3Config.baseMatchScore * 3;
+                    }
+                }
+            }
+            document.getElementById('score-val').innerText = String(score).padStart(5, '0');
+            setTimeout(processGravityAndRefill, 200);
+        }
+
+        function triggerRocketBlast(originR, originC) {
+            playTone(180, 0.3, 'triangle');
+            for(let c = 0; c < cols; c++) {
+                if(board[originR][c].id !== 0) {
+                    spawnExplosion(c * tileSize + tileSize/2, originR * tileSize + tileSize/2, '#ffffff');
+                    board[originR][c].id = 0; score += Match3Config.baseMatchScore * 1.5;
+                }
+            }
+            for(let r = 0; r < rows; r++) {
+                if(board[r][originC].id !== 0) {
+                    spawnExplosion(originC * tileSize + tileSize/2, r * tileSize + tileSize/2, '#ffffff');
+                    board[r][originC].id = 0; score += Match3Config.baseMatchScore * 1.5;
+                }
+            }
+        }
+
+        function handleCascadePipeline(playerMoveOrigin = null) {
+            let structures = findMatches();
+            if (structures.length === 0) { isLock = false; currentCombo = 1; document.getElementById('combo-val').innerText = `x${currentCombo}`; return; }
+
+            playTone(250 + (currentCombo * 80), 0.15, 'sine');
+            document.getElementById('combo-val').innerText = `x${currentCombo}`;
+
+            let powerUpsToSpawn = [];
+
+            structures.forEach(struct => {
+                let spawnNode = struct.nodes[Math.floor(struct.nodes.length / 2)];
+                if (playerMoveOrigin) {
+                    const intersected = struct.nodes.find(n => n.r === playerMoveOrigin.r && n.c === playerMoveOrigin.c);
+                    if (intersected) spawnNode = intersected;
+                }
+
+                if (struct.size === 4) {
+                    powerUpsToSpawn.push({ r: spawnNode.r, c: spawnNode.c, type: 'rocket', id: board[spawnNode.r][spawnNode.c].id });
+                } else if (struct.size >= 5) {
+                    powerUpsToSpawn.push({ r: spawnNode.r, c: spawnNode.c, type: 'hypercube', id: 99 });
+                }
+
+                struct.nodes.forEach(node => {
+                    let currentGem = board[node.r][node.c];
+                    if (currentGem.id !== 0) {
+                        spawnExplosion(node.c * tileSize + tileSize/2, node.r * tileSize + tileSize/2, Match3Config.themes[currentGem.id]?.base || '#fff');
+                        if (currentGem.type === 'rocket') triggerRocketBlast(node.r, node.c);
+                        currentGem.id = 0; currentGem.type = 'normal';
+                        score += Match3Config.baseMatchScore * currentCombo;
+                    }
+                });
+            });
+
+            powerUpsToSpawn.forEach(pu => { board[pu.r][pu.c].id = pu.id; board[pu.r][pu.c].type = pu.type; });
+            document.getElementById('score-val').innerText = String(score).padStart(5, '0');
+            setTimeout(processGravityAndRefill, 150);
+        }
+
+        function processGravityAndRefill() {
+            for (let c = 0; c < cols; c++) {
+                for (let r = rows - 1; r >= 0; r--) {
+                    if (board[r][c].id === 0) {
+                        for (let lookupR = r - 1; lookupR >= 0; lookupR--) {
+                            if (board[lookupR][c].id !== 0) {
+                                board[r][c].id = board[lookupR][c].id; board[r][c].type = board[lookupR][c].type;
+                                board[r][c].visualY = lookupR * tileSize; board[lookupR][c].id = 0; board[lookupR][c].type = 'normal';
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (let c = 0; c < cols; c++) {
+                for (let r = 0; r < rows; r++) {
+                    if (board[r][c].id === 0) {
+                        board[r][c].id = Math.floor(Math.random() * Match3Config.totalGemTypes) + 1;
+                        board[r][c].type = 'normal'; board[r][c].visualY = -tileSize * 1.5;
+                    }
+                }
+            }
+            currentCombo++;
+            setTimeout(() => handleCascadePipeline(null), Match3Config.cascadeDelay);
+        }
+
+        function spawnExplosion(x, y, color) {
+            for (let i = 0; i < Match3Config.particleCount; i++) {
+                particles.push({
+                    x: x, y: y,
+                    vx: (Math.random() - 0.5) * 8, vy: (Math.random() - 0.5) * 8,
+                    alpha: 1, color: color, size: Math.random() * 4 + 2
+                });
+            }
+        }
+
+        function drawGem(ctx, x, y, size, gemNode) {
+            if (gemNode.id === 0) return;
+            const pad = 6; const cx = x + size / 2; const cy = y + size / 2; const r = size / 2 - pad;
+
+            ctx.save();
+
+            if (gemNode.type === 'hypercube') {
+                ctx.shadowBlur = 15 + Math.sin(globalPulse) * 5; ctx.shadowColor = `hsl(${globalPulse * 50}, 100%, 50%)`;
+                ctx.translate(cx, cy); ctx.rotate(globalPulse * 0.05);
+                let cubeGrad = ctx.createLinearGradient(-r,-r,r,r);
+                cubeGrad.addColorStop(0, `hsl(${globalPulse * 50}, 100%, 70%)`); cubeGrad.addColorStop(1, `hsl(${(globalPulse + 3) * 50}, 100%, 30%)`);
+                ctx.fillStyle = cubeGrad; ctx.fillRect(-r, -r, r*2, r*2);
+                ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.strokeRect(-r, -r, r*2, r*2); ctx.restore();
+                return;
+            }
+
+            const theme = Match3Config.themes[gemNode.id];
+            if (!theme) { ctx.restore(); return; }
+
+            ctx.shadowBlur = 10; ctx.shadowColor = theme.base;
+
+            if (theme.shape === 'diamond') {
+                ctx.beginPath(); ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r, cy); ctx.lineTo(cx, cy + r); ctx.lineTo(cx - r, cy); ctx.closePath();
+            } else if (theme.shape === 'emerald') {
+                const o = r * 0.4; ctx.beginPath(); ctx.moveTo(cx-o, cy-r); ctx.lineTo(cx+o, cy-r); ctx.lineTo(cx+r, cy-o); ctx.lineTo(cx+r, cy+o); ctx.lineTo(cx+o, cy+r); ctx.lineTo(cx-o, cy+r); ctx.lineTo(cx-r, cy+o); ctx.lineTo(cx-r, cy-o); ctx.closePath();
+            } else if (theme.shape === 'sapphire') {
+                ctx.beginPath(); ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r, cy + r*0.7); ctx.lineTo(cx - r, cy + r*0.7); ctx.closePath();
+            } else if (theme.shape === 'topaz') {
+                ctx.beginPath(); for (let i = 0; i < 6; i++) { ctx.lineTo(cx + r * Math.cos((Math.PI/3)*i), cy + r * Math.sin((Math.PI/3)*i)); } ctx.closePath();
+            } else {
+                ctx.beginPath(); ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r*0.3, cy - r*0.3); ctx.lineTo(cx + r, cy); ctx.lineTo(cx + r*0.3, cy + r*0.3); ctx.lineTo(cx, cy + r); ctx.lineTo(cx - r*0.3, cy + r*0.3); ctx.lineTo(cx - r, cy); ctx.lineTo(cx - r*0.3, cy - r*0.3); ctx.closePath();
+            }
+
+            let gradient = ctx.createRadialGradient(cx - r*0.2, cy - r*0.2, r*0.1, cx, cy, r);
+            gradient.addColorStop(0, theme.light); gradient.addColorStop(0.4, theme.base); gradient.addColorStop(1, theme.dark);
+            ctx.fillStyle = gradient; ctx.fill(); ctx.shadowBlur = 0; ctx.strokeStyle = 'rgba(255,255,255,0.2)'; ctx.stroke();
+
+            if (gemNode.type === 'rocket') {
+                ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(cx, cy, r * 0.5, 0, Math.PI * 2); ctx.stroke();
+                ctx.strokeStyle = 'rgba(255,255,255, 0.7)'; ctx.lineWidth = 1; ctx.beginPath();
+                ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy); ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy + r); ctx.stroke();
+            }
+
+            ctx.beginPath(); ctx.arc(cx - r*0.3, cy - r*0.3, r*0.2, 0, Math.PI * 2); ctx.fillStyle = 'rgba(255, 255, 255, 0.4)'; ctx.fill();
+            ctx.restore();
+        }
+
+        function engineLoop() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height); globalPulse += 0.05;
+            ctx.strokeStyle = '#10121d';
+            for(let i = 0; i <= cols; i++) {
+                ctx.beginPath(); ctx.moveTo(i * tileSize, 0); ctx.lineTo(i * tileSize, canvas.height); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(0, i * tileSize); ctx.lineTo(canvas.width, i * tileSize); ctx.stroke();
+            }
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    let gem = board[r][c];
+                    gem.visualX += (c * tileSize - gem.visualX) * Match3Config.gravitySpeed;
+                    gem.visualY += (r * tileSize - gem.visualY) * Match3Config.gravitySpeed;
+                    drawGem(ctx, gem.visualX, gem.visualY, tileSize, gem);
+                    if (selectedTile && selectedTile.r === r && selectedTile.c === c) {
+                        ctx.strokeStyle = '#00f0ff'; ctx.lineWidth = 3; ctx.strokeRect(c * tileSize + 4, r * tileSize + 4, tileSize - 8, tileSize - 8);
+                    }
+                }
+            }
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i]; p.x += p.vx; p.y += p.vy; p.vy += Match3Config.particleGravity; p.alpha -= 0.03;
+                if (p.alpha <= 0) { particles.splice(i, 1); continue; }
+                ctx.fillStyle = p.color; ctx.globalAlpha = p.alpha; ctx.fillRect(p.x, p.y, p.size, p.size);
+            }
+            ctx.globalAlpha = 1.0; requestAnimationFrame(engineLoop);
+        }
+
+        function triggerShuffle() { if (isLock) return; initBoard(); }
+
+        initBoard();
+        engineLoop();
+    </script>
+</body>
+</html>
